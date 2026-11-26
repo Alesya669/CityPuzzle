@@ -7,13 +7,6 @@ function getDurationLabel(minutes) {
     return rest === 0 ? `${hours} ч` : `${hours} ч ${rest} мин`;
 }
 
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = text;
-    return node;
-}
-
 function pluralRatings(n) {
     const mod10 = n % 10;
     const mod100 = n % 100;
@@ -189,38 +182,6 @@ function createActions(route, ratingBadge) {
     return box;
 }
 
-function renderHeader() {
-    const actions = document.getElementById("header-actions");
-    const user = getUser();
-    const nodes = [];
-
-    if (user) {
-        const logout = el("button", "auth-button", "Выйти");
-        logout.type = "button";
-        logout.addEventListener("click", async () => {
-            try {
-                await apiRequest("/auth/logout", { method: "POST" });
-            } catch {
-                // сервер недоступен — выходим на этой стороне
-            }
-
-            setAuth(null);
-        });
-
-        nodes.push(el("span", "user-greeting", `Привет, ${user.username}!`), logout);
-    } else {
-        const login = el("a", "auth-button", "Войти");
-        login.href = `index.html?auth=login&next=${encodeURIComponent(`route.html${location.search}`)}`;
-        nodes.push(login);
-    }
-
-    const all = el("a", "header-button", "Все маршруты");
-    all.href = "index.html#routes";
-    nodes.push(all);
-
-    actions.replaceChildren(...nodes);
-}
-
 function renderRoute(route) {
     document.title = `${route.title} — CityPuzzle`;
 
@@ -283,9 +244,9 @@ async function loadRoute() {
 
 // При входе или выходе на другой вкладке/в этой — перерисовать страницу
 document.addEventListener("auth-changed", () => {
-    renderHeader();
+    renderPageHeader();
     loadRoute();
 });
 
-renderHeader();
+renderPageHeader();
 loadRoute();

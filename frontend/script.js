@@ -298,8 +298,10 @@ function renderHeader() {
     if (!currentUser) favoritesOnly.checked = false;
 
     if (currentUser) {
-        const greeting = document.createElement("span");
+        const greeting = document.createElement("a");
         greeting.className = "user-greeting";
+        greeting.href = "profile.html";
+        greeting.title = "Личный кабинет";
         greeting.textContent = `Привет, ${currentUser.username}!`;
 
         const logoutButton = document.createElement("button");
@@ -406,7 +408,7 @@ registerForm.addEventListener("submit", async (event) => {
         // Вернуться на страницу маршрута, откуда пришёл пользователь
         const next = new URLSearchParams(location.search).get("next");
 
-        if (next && /^route\.html\?id=\d+$/.test(next)) {
+        if (next && /^(route\.html\?id=\d+|profile\.html)$/.test(next)) {
             location.href = next;
         }
     } catch (error) {

@@ -61,4 +61,4 @@ function requireAuth(req, res, next) {
     next();
 }
 
-module.exports = { createSession, readToken, deleteSession, optionalAuth, requireAuth };
+module.exports = { hashToken, createSession, readToken, deleteSession, optionalAuth, requireAuth };
