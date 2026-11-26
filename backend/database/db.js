@@ -135,7 +135,6 @@ function addColumnIfMissing(table, column, definition) {
 addColumnIfMissing("routes", "category", "TEXT");
 addColumnIfMissing("routes", "distance_km", "REAL");
 addColumnIfMissing("routes", "image_url", "TEXT");
-addColumnIfMissing("users", "avatar", "TEXT");
 
 console.log("База CityRoutes готова.");
 

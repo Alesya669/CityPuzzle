@@ -8,8 +8,7 @@ app.use(cors());
 
 const PORT = 3000;
 
-// Лимит больше стандартного: аватар приходит картинкой в base64
-app.use(express.json({ limit: "300kb" }));
+app.use(express.json());
 
 const authRoutes = require("./routes/auth");
 app.use("/api/auth", authRoutes);
@@ -18,10 +17,6 @@ console.log("Маршруты авторизации подключены");
 const routeCatalog = require("./routes/routes");
 app.use("/api/routes", routeCatalog);
 console.log("Маршруты каталога подключены");
-
-const profileRoutes = require("./routes/profile");
-app.use("/api/profile", profileRoutes);
-console.log("Маршруты профиля подключены");
 
 app.post("/api/test", (req, res) => {
     res.json({ message: "POST работает" });
