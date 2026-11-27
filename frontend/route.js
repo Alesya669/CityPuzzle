@@ -7,30 +7,6 @@ function getDurationLabel(minutes) {
     return rest === 0 ? `${hours} ч` : `${hours} ч ${rest} мин`;
 }
 
-function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = text;
-    return node;
-}
-
-function pluralRatings(n) {
-    const mod10 = n % 10;
-    const mod100 = n % 100;
-
-    if (mod10 === 1 && mod100 !== 11) return `${n} оценка`;
-    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} оценки`;
-    return `${n} оценок`;
-}
-
-function ratingText(route) {
-    if (route.rating === null) return "★ нет оценок";
-
-    return route.ratingSource === "users"
-        ? `★ ${route.rating.toFixed(1)} · ${pluralRatings(route.userRatingsCount)}`
-        : `★ ${route.rating.toFixed(1)} · 2ГИС`;
-}
-
 function showMessage(text) {
     content.replaceChildren(el("p", "page-message", text));
 }
@@ -87,7 +63,36 @@ function createPointCard(point) {
     return li;
 }
 
-function createActions(route, ratingBadge) {
+// Блок «Оценки пользователей»: средняя оценка и сколько раз поставили каждую
+function paintBreakdown(box, route) {
+    box.replaceChildren(el("h2", "points-title", "Оценки пользователей"));
+
+    if (route.userRatingsCount === 0) {
+        box.append(el("p", "actions-note",
+            "Пока никто не оценил маршрут — стань первым!" +
+            (route.rating !== null ? ` Рейтинг мест в 2ГИС: ★ ${route.rating.toFixed(1)}.` : "")));
+        return;
+    }
+
+    box.append(el("p", "breakdown-summary",
+        `Средняя оценка: ${route.rating.toFixed(1)} из 5 · ${pluralRatings(route.userRatingsCount)}`));
+
+    for (let value = 5; value >= 1; value--) {
+        const count = route.ratingBreakdown[value] || 0;
+        const share = Math.round((count / route.userRatingsCount) * 100);
+
+        const row = el("div", "breakdown-row");
+        const bar = el("div", "breakdown-bar");
+        const fill = el("div", "breakdown-fill");
+        fill.style.width = `${share}%`;
+        bar.append(fill);
+
+        row.append(el("span", "breakdown-label", `${value} ★`), bar, el("span", "breakdown-count", String(count)));
+        box.append(row);
+    }
+}
+
+function createActions(route, ratingBadge, breakdownBox) {
     const box = el("section", "route-actions");
 
     if (!getUser()) {
@@ -115,6 +120,7 @@ function createActions(route, ratingBadge) {
             button.textContent = active ? "★" : "☆";
         });
         status.textContent = myRating === null ? "" : "Спасибо за оценку!";
+        clear.hidden = myRating === null;
     }
 
     for (let value = 1; value <= 5; value++) {
@@ -138,6 +144,7 @@ function createActions(route, ratingBadge) {
 
                 myRating = result.data.myRating;
                 ratingBadge.textContent = ratingText(result.data.route);
+                paintBreakdown(breakdownBox, result.data.route);
                 paintStars();
             } catch (error) {
                 status.textContent = networkErrorMessage(error);
@@ -149,7 +156,29 @@ function createActions(route, ratingBadge) {
         stars.append(button);
     }
 
-    rateBox.append(stars, status);
+    const clear = el("button", "link-button", "Убрать оценку");
+    clear.type = "button";
+
+    clear.addEventListener("click", async () => {
+        clear.disabled = true;
+
+        try {
+            const result = await apiRequest(`/routes/${route.id}/rating`, { method: "DELETE" });
+
+            if (!result.ok) throw new Error(result.data.error || "Не удалось убрать оценку");
+
+            myRating = null;
+            ratingBadge.textContent = ratingText(result.data.route);
+            paintBreakdown(breakdownBox, result.data.route);
+            paintStars();
+        } catch (error) {
+            status.textContent = networkErrorMessage(error);
+        } finally {
+            clear.disabled = false;
+        }
+    });
+
+    rateBox.append(stars, status, clear);
     paintStars();
 
     // --- избранное ---
@@ -189,38 +218,6 @@ function createActions(route, ratingBadge) {
     return box;
 }
 
-function renderHeader() {
-    const actions = document.getElementById("header-actions");
-    const user = getUser();
-    const nodes = [];
-
-    if (user) {
-        const logout = el("button", "auth-button", "Выйти");
-        logout.type = "button";
-        logout.addEventListener("click", async () => {
-            try {
-                await apiRequest("/auth/logout", { method: "POST" });
-            } catch {
-                // сервер недоступен — выходим на этой стороне
-            }
-
-            setAuth(null);
-        });
-
-        nodes.push(el("span", "user-greeting", `Привет, ${user.username}!`), logout);
-    } else {
-        const login = el("a", "auth-button", "Войти");
-        login.href = `index.html?auth=login&next=${encodeURIComponent(`route.html${location.search}`)}`;
-        nodes.push(login);
-    }
-
-    const all = el("a", "header-button", "Все маршруты");
-    all.href = "index.html#routes";
-    nodes.push(all);
-
-    actions.replaceChildren(...nodes);
-}
-
 function renderRoute(route) {
     document.title = `${route.title} — CityPuzzle`;
 
@@ -244,9 +241,13 @@ function renderRoute(route) {
     const list = el("ol", "point-list");
     list.append(...route.points.map(createPointCard));
 
+    const breakdownBox = el("section", "rating-breakdown");
+    paintBreakdown(breakdownBox, route);
+
     const blocks = [
         head,
-        createActions(route, ratingBadge),
+        createActions(route, ratingBadge, breakdownBox),
+        breakdownBox,
         el("h2", "points-title", "Точки маршрута"),
         list
     ];
@@ -283,9 +284,9 @@ async function loadRoute() {
 
 // При входе или выходе на другой вкладке/в этой — перерисовать страницу
 document.addEventListener("auth-changed", () => {
-    renderHeader();
+    renderPageHeader();
     loadRoute();
 });
 
-renderHeader();
+renderPageHeader();
 loadRoute();

@@ -1,6 +1,8 @@
 
 // Маршруты загружаются с сервера (только одобренные модератором)
 let routes = [];
+let popularRoutes = [];
+let forYouRoutes = [];
 
 const routeGrid = document.getElementById("route-grid");
 const searchInput = document.getElementById("search-input");
@@ -9,6 +11,10 @@ const sortSelect = document.getElementById("sort-select");
 const resultsMessage = document.getElementById("results-message");
 const favoritesFilter = document.getElementById("favorites-filter");
 const favoritesOnly = document.getElementById("favorites-only");
+const popularGrid = document.getElementById("popular-grid");
+const forYouSection = document.getElementById("for-you");
+const forYouGrid = document.getElementById("foryou-grid");
+const forYouNote = document.getElementById("for-you-note");
 
 function getDurationLabel(minutes) {
     if (minutes < 60) {
@@ -51,10 +57,20 @@ async function toggleFavorite(route, button) {
         });
 
         if (result.ok) {
-            route.isFavorite = result.data.isFavorite;
-            updateFavoriteButton(button, route.isFavorite);
+            // Один и тот же маршрут может быть в каталоге и в рекомендациях — обновляем везде
+            for (const list of [routes, popularRoutes, forYouRoutes]) {
+                for (const item of list) {
+                    if (item.id === route.id) item.isFavorite = result.data.isFavorite;
+                }
+            }
+
+            document.querySelectorAll(`.fav-button[data-route-id="${route.id}"]`)
+                .forEach((other) => updateFavoriteButton(other, result.data.isFavorite));
 
             if (favoritesOnly.checked) filterRoutes();
+
+            // Избранное влияет на рекомендации
+            loadRecommendations();
         }
     } catch (error) {
         resultsMessage.textContent = networkErrorMessage(error);
@@ -122,20 +138,28 @@ function createRouteCard(route) {
 
     const rating = document.createElement("span");
     rating.className = "route-rating";
-    rating.textContent = route.rating === null
-        ? "★ нет оценок"
-        : `★ ${route.rating.toFixed(1)}`;
+    rating.textContent = ratingText(route);
     rating.title = route.ratingSource === "users"
-        ? "Средняя оценка пользователей"
-        : "Рейтинг мест по данным 2ГИС";
+        ? "Средняя оценка пользователей: сумма оценок / число оценок"
+        : "Пока нет оценок пользователей — показан рейтинг мест по данным 2ГИС";
 
     meta.append(duration, distance, rating);
-    body.append(location, title, description, meta);
+    body.append(location, title, description);
+
+    if (route.reasonText) {
+        const reason = document.createElement("p");
+        reason.className = "route-reason";
+        reason.textContent = route.reasonText;
+        body.append(reason);
+    }
+
+    body.append(meta);
     link.append(imageWrapper, body);
 
     const favoriteButton = document.createElement("button");
     favoriteButton.type = "button";
     favoriteButton.className = "fav-button";
+    favoriteButton.dataset.routeId = String(route.id);
     updateFavoriteButton(favoriteButton, route.isFavorite);
 
     favoriteButton.addEventListener("click", () => toggleFavorite(route, favoriteButton));
@@ -212,6 +236,52 @@ durationFilter.addEventListener("change", filterRoutes);
 sortSelect.addEventListener("change", filterRoutes);
 favoritesOnly.addEventListener("change", filterRoutes);
 
+function renderBlock(grid, list) {
+    grid.replaceChildren(...list.map(createRouteCard));
+}
+
+async function loadRecommendations() {
+    try {
+        const popular = await apiRequest("/recommendations/popular?limit=3");
+
+        if (popular.ok) {
+            popularRoutes = popular.data.routes;
+            renderBlock(popularGrid, popularRoutes);
+        }
+
+        if (!getUser()) {
+            forYouRoutes = [];
+            forYouSection.hidden = true;
+            return;
+        }
+
+        const personal = await apiRequest("/recommendations/for-you?limit=3");
+
+        if (!personal.ok) {
+            forYouSection.hidden = true;
+            return;
+        }
+
+        forYouRoutes = personal.data.routes.map((route) => ({
+            ...route,
+            reasonText: route.reason === "similar"
+                ? `Потому что вам понравилось: ${route.because.join(", ")}`
+                : "Популярно среди пользователей"
+        }));
+
+        forYouNote.textContent = personal.data.personalized > 0
+            ? "Маршруты, которые нравятся людям со схожими интересами."
+            : personal.data.hasLikes
+                ? "Пока не нашлось людей со схожими вкусами — показываем популярное. Оценивай и сохраняй маршруты, и подборка станет точнее."
+                : "Оцени несколько маршрутов (4–5 ★) или добавь их в избранное — и мы подберём прогулки по твоим интересам. Пока — популярное.";
+
+        forYouSection.hidden = forYouRoutes.length === 0;
+        renderBlock(forYouGrid, forYouRoutes);
+    } catch {
+        // рекомендации — дополнение к каталогу, ошибки в них не должны мешать странице
+    }
+}
+
 async function loadRoutes() {
     resultsMessage.textContent = "Загружаем маршруты...";
 
@@ -224,6 +294,7 @@ async function loadRoutes() {
 
         routes = result.data.routes;
         filterRoutes();
+        loadRecommendations();
     } catch (error) {
         routeGrid.replaceChildren();
         resultsMessage.textContent = networkErrorMessage(error);
@@ -298,8 +369,10 @@ function renderHeader() {
     if (!currentUser) favoritesOnly.checked = false;
 
     if (currentUser) {
-        const greeting = document.createElement("span");
+        const greeting = document.createElement("a");
         greeting.className = "user-greeting";
+        greeting.href = "profile.html";
+        greeting.title = "Личный кабинет";
         greeting.textContent = `Привет, ${currentUser.username}!`;
 
         const logoutButton = document.createElement("button");
@@ -317,7 +390,23 @@ function renderHeader() {
             setAuth(null);
         });
 
-        headerActions.append(greeting, logoutButton);
+        const links = [];
+
+        if (currentUser.role === "moderator") {
+            const moderation = document.createElement("a");
+            moderation.className = "auth-button";
+            moderation.href = "moderation.html";
+            moderation.textContent = "Модерация";
+            links.push(moderation);
+        }
+
+        const addRoute = document.createElement("a");
+        addRoute.className = "auth-button";
+        addRoute.href = "new-route.html";
+        addRoute.textContent = "Предложить маршрут";
+        links.push(addRoute);
+
+        headerActions.append(greeting, ...links, logoutButton);
     } else {
         const loginButton = document.createElement("button");
         loginButton.type = "button";
@@ -406,7 +495,7 @@ registerForm.addEventListener("submit", async (event) => {
         // Вернуться на страницу маршрута, откуда пришёл пользователь
         const next = new URLSearchParams(location.search).get("next");
 
-        if (next && /^route\.html\?id=\d+$/.test(next)) {
+        if (next && /^(route\.html\?id=\d+|profile\.html|new-route\.html|moderation\.html)$/.test(next)) {
             location.href = next;
         }
     } catch (error) {

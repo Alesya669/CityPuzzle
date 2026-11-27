@@ -1,50 +1,15 @@
 const express = require("express");
 const db = require("../database/db");
 const { optionalAuth, requireAuth } = require("../middleware/auth");
+const { ROUTE_SELECT, formatRoute, formatRoutes } = require("../services/routes");
+const { saveRouteImage, deleteRouteImage } = require("../services/uploads");
+const { INTERESTS } = require("../services/interests");
+const { validateRouteInput } = require("../services/routeInput");
+
+const MAX_PENDING_PER_USER = 5;
+const DEFAULT_MINUTES_PER_POINT = 20;
 
 const router = express.Router();
-
-// Рейтинг маршрута: средняя оценка пользователей, а если их ещё нет —
-// средневзвешенный рейтинг точек из 2ГИС.
-const ROUTE_SELECT = `
-    SELECT
-        r.id, r.user_id, r.title, r.description, r.city, r.category,
-        r.duration_minutes AS duration,
-        r.distance_km AS distance,
-        r.image_url AS image,
-        (SELECT COUNT(*) FROM route_points p WHERE p.route_id = r.id) AS points_count,
-        (SELECT COUNT(*) FROM ratings x WHERE x.route_id = r.id) AS user_ratings_count,
-        (SELECT AVG(x.rating) FROM ratings x WHERE x.route_id = r.id) AS user_rating,
-        (SELECT SUM(p.rating_2gis * p.ratings_count_2gis) * 1.0 / SUM(p.ratings_count_2gis)
-           FROM route_points p
-          WHERE p.route_id = r.id AND p.rating_2gis IS NOT NULL
-            AND p.ratings_count_2gis > 0) AS gis_rating,
-        (SELECT COALESCE(SUM(p.ratings_count_2gis), 0)
-           FROM route_points p WHERE p.route_id = r.id) AS popularity
-    FROM routes r
-`;
-
-function formatRoute(row, isFavorite = false) {
-    const hasUserRating = row.user_ratings_count > 0;
-    const rating = hasUserRating ? row.user_rating : row.gis_rating;
-
-    return {
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        city: row.city,
-        category: row.category || "Прогулка",
-        duration: row.duration,
-        distance: row.distance,
-        image: row.image,
-        pointsCount: row.points_count,
-        rating: rating === null ? null : Math.round(rating * 10) / 10,
-        ratingSource: hasUserRating ? "users" : "2gis",
-        userRatingsCount: row.user_ratings_count,
-        popularity: row.popularity,
-        isFavorite
-    };
-}
 
 function favoriteIds(user) {
     if (!user) return new Set();
@@ -54,6 +19,17 @@ function favoriteIds(user) {
             .all(user.id)
             .map((row) => row.route_id)
     );
+}
+
+// Сколько оценок каждого достоинства: { 1: n, 2: n, ... 5: n }
+function ratingBreakdown(routeId) {
+    const breakdown = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+
+    db.prepare("SELECT rating, COUNT(*) AS n FROM ratings WHERE route_id = ? GROUP BY rating")
+        .all(routeId)
+        .forEach((row) => { breakdown[row.rating] = row.n; });
+
+    return breakdown;
 }
 
 function parseId(req, res) {
@@ -82,7 +58,7 @@ router.get("/", optionalAuth, (req, res) => {
 
         const favorites = favoriteIds(req.user);
 
-        res.json({ routes: rows.map((row) => formatRoute(row, favorites.has(row.id))) });
+        res.json({ routes: formatRoutes(rows, favorites) });
     } catch (error) {
         console.error("Ошибка получения маршрутов:", error);
         res.status(500).json({ error: "Не удалось загрузить маршруты" });
@@ -104,6 +80,171 @@ router.get("/favorites", requireAuth, (req, res) => {
     } catch (error) {
         console.error("Ошибка получения избранного:", error);
         res.status(500).json({ error: "Не удалось загрузить избранное" });
+    }
+});
+
+// GET /api/routes/interests — список категорий и интересов для формы
+router.get("/interests", (req, res) => {
+    res.json({ interests: INTERESTS });
+});
+
+// Запись маршрута пользователя: маршрут, точки и интересы одной транзакцией
+function writePointsAndTags(routeId, input) {
+    const insertPoint = db.prepare(`
+        INSERT INTO route_points (route_id, sort_order, title, gis_url)
+        VALUES (?, ?, ?, ?)
+    `);
+    input.points.forEach((point, index) => {
+        insertPoint.run(routeId, index + 1, point.title, point.gisUrl);
+    });
+
+    const insertTag = db.prepare("INSERT INTO route_tags (route_id, tag) VALUES (?, ?)");
+    input.tags.forEach((tag) => insertTag.run(routeId, tag));
+}
+
+// POST /api/routes — предложить маршрут (уходит на модерацию)
+router.post("/", requireAuth, (req, res) => {
+    const checked = validateRouteInput(req.body);
+
+    if (checked.error) {
+        return res.status(400).json({ error: checked.error });
+    }
+
+    const input = checked.value;
+
+    // Фото необязательно; сохраняем файл до записи в базу и удаляем, если запись не удалась
+    let imageUrl = null;
+    if (req.body.image !== undefined && req.body.image !== null) {
+        try {
+            imageUrl = saveRouteImage(req.body.image);
+        } catch (error) {
+            return res.status(400).json({ error: error.message });
+        }
+    }
+
+    try {
+        const pending = db.prepare(
+            "SELECT COUNT(*) AS n FROM routes WHERE user_id = ? AND status = 'pending'"
+        ).get(req.user.id).n;
+
+        if (pending >= MAX_PENDING_PER_USER) {
+            deleteRouteImage(imageUrl);
+            return res.status(429).json({
+                error: `Уже ${MAX_PENDING_PER_USER} маршрутов ждут проверки. Дождись решения модератора.`
+            });
+        }
+
+        const create = db.transaction(() => {
+            const routeId = db.prepare(`
+                INSERT INTO routes
+                    (user_id, title, description, city, category, duration_minutes, image_url, status)
+                VALUES (?, ?, ?, 'Краснодар', ?, ?, ?, 'pending')
+            `).run(
+                req.user.id, input.title, input.description, input.category,
+                input.duration ?? input.points.length * DEFAULT_MINUTES_PER_POINT,
+                imageUrl
+            ).lastInsertRowid;
+
+            writePointsAndTags(routeId, input);
+            return Number(routeId);
+        });
+
+        res.status(201).json({
+            message: "Маршрут отправлен на модерацию",
+            route: { id: create(), status: "pending" }
+        });
+    } catch (error) {
+        deleteRouteImage(imageUrl);
+        console.error("Ошибка добавления маршрута:", error);
+        res.status(500).json({ error: "Не удалось сохранить маршрут" });
+    }
+});
+
+// PUT /api/routes/:id — изменить свой маршрут и отправить на проверку заново
+router.put("/:id", requireAuth, (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+
+    const checked = validateRouteInput(req.body);
+
+    if (checked.error) {
+        return res.status(400).json({ error: checked.error });
+    }
+
+    const input = checked.value;
+    const imageField = req.body.image; // undefined — не менять, null — убрать, строка — новое фото
+
+    try {
+        const route = db.prepare("SELECT user_id, status, image_url FROM routes WHERE id = ?").get(id);
+
+        if (!route || route.user_id !== req.user.id) {
+            return res.status(404).json({ error: "Маршрут не найден" });
+        }
+
+        if (route.status === "approved") {
+            return res.status(403).json({ error: "Одобренный маршрут изменить нельзя" });
+        }
+
+        let newImageUrl = route.image_url;
+
+        if (imageField === null) {
+            newImageUrl = null;
+        } else if (imageField !== undefined) {
+            try {
+                newImageUrl = saveRouteImage(imageField);
+            } catch (error) {
+                return res.status(400).json({ error: error.message });
+            }
+        }
+
+        db.transaction(() => {
+            db.prepare(`
+                UPDATE routes
+                   SET title = ?, description = ?, category = ?, duration_minutes = ?,
+                       image_url = ?, status = 'pending', moderation_comment = NULL
+                 WHERE id = ?
+            `).run(
+                input.title, input.description, input.category,
+                input.duration ?? input.points.length * DEFAULT_MINUTES_PER_POINT,
+                newImageUrl, id
+            );
+
+            db.prepare("DELETE FROM route_points WHERE route_id = ?").run(id);
+            db.prepare("DELETE FROM route_tags WHERE route_id = ?").run(id);
+            writePointsAndTags(id, input);
+        })();
+
+        if (newImageUrl !== route.image_url) deleteRouteImage(route.image_url);
+
+        res.json({ message: "Маршрут отправлен на модерацию", route: { id, status: "pending" } });
+    } catch (error) {
+        console.error("Ошибка изменения маршрута:", error);
+        res.status(500).json({ error: "Не удалось сохранить маршрут" });
+    }
+});
+
+// DELETE /api/routes/:id — удалить свой маршрут (кроме одобренного)
+router.delete("/:id", requireAuth, (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+
+    try {
+        const route = db.prepare("SELECT user_id, status, image_url FROM routes WHERE id = ?").get(id);
+
+        if (!route || route.user_id !== req.user.id) {
+            return res.status(404).json({ error: "Маршрут не найден" });
+        }
+
+        if (route.status === "approved") {
+            return res.status(403).json({ error: "Опубликованный маршрут удалить нельзя" });
+        }
+
+        db.prepare("DELETE FROM routes WHERE id = ?").run(id);
+        deleteRouteImage(route.image_url);
+        res.json({ message: "Маршрут удалён" });
+    } catch (error) {
+        console.error("Ошибка удаления маршрута:", error);
+        res.status(500).json({ error: "Не удалось удалить маршрут" });
     }
 });
 
@@ -143,7 +284,14 @@ router.get("/:id", optionalAuth, (req, res) => {
             ).get(req.user.id, id));
         }
 
-        res.json({ route: { ...formatRoute(row, isFavorite), points, myRating } });
+        res.json({
+            route: {
+                ...formatRoute(row, isFavorite),
+                points,
+                myRating,
+                ratingBreakdown: ratingBreakdown(id)
+            }
+        });
     } catch (error) {
         console.error("Ошибка получения маршрута:", error);
         res.status(500).json({ error: "Не удалось загрузить маршрут" });
@@ -182,12 +330,44 @@ router.post("/:id/rating", requireAuth, (req, res) => {
         const favorites = favoriteIds(req.user);
 
         res.json({
-            route: formatRoute(findApprovedRoute(id), favorites.has(id)),
+            route: {
+                ...formatRoute(findApprovedRoute(id), favorites.has(id)),
+                ratingBreakdown: ratingBreakdown(id)
+            },
             myRating: rating
         });
     } catch (error) {
         console.error("Ошибка сохранения оценки:", error);
         res.status(500).json({ error: "Не удалось сохранить оценку" });
+    }
+});
+
+// DELETE /api/routes/:id/rating — убрать свою оценку
+router.delete("/:id/rating", requireAuth, (req, res) => {
+    const id = parseId(req, res);
+    if (id === null) return;
+
+    try {
+        const route = findApprovedRoute(id);
+
+        if (!route) {
+            return res.status(404).json({ error: "Маршрут не найден" });
+        }
+
+        db.prepare("DELETE FROM ratings WHERE user_id = ? AND route_id = ?").run(req.user.id, id);
+
+        const favorites = favoriteIds(req.user);
+
+        res.json({
+            route: {
+                ...formatRoute(findApprovedRoute(id), favorites.has(id)),
+                ratingBreakdown: ratingBreakdown(id)
+            },
+            myRating: null
+        });
+    } catch (error) {
+        console.error("Ошибка удаления оценки:", error);
+        res.status(500).json({ error: "Не удалось убрать оценку" });
     }
 });
 

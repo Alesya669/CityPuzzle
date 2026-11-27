@@ -72,6 +72,29 @@ CREATE TABLE IF NOT EXISTS ratings (
 db.exec(routePointsSql("route_points"));
 
 db.exec(`
+CREATE TABLE IF NOT EXISTS route_tags (
+    route_id INTEGER NOT NULL,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (route_id, tag),
+    FOREIGN KEY (route_id) REFERENCES routes(id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS moderation_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    route_id INTEGER NOT NULL,
+    moderator_id INTEGER NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('approved', 'rejected')),
+    comment TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (route_id) REFERENCES routes(id)
+        ON DELETE CASCADE,
+    FOREIGN KEY (moderator_id) REFERENCES users(id)
+        ON DELETE CASCADE
+);
+`);
+
+db.exec(`
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -135,6 +158,7 @@ function addColumnIfMissing(table, column, definition) {
 addColumnIfMissing("routes", "category", "TEXT");
 addColumnIfMissing("routes", "distance_km", "REAL");
 addColumnIfMissing("routes", "image_url", "TEXT");
+addColumnIfMissing("users", "avatar", "TEXT");
 
 console.log("База CityRoutes готова.");
 

@@ -61,4 +61,15 @@ function requireAuth(req, res, next) {
     next();
 }
 
-module.exports = { createSession, readToken, deleteSession, optionalAuth, requireAuth };
+// Доступ только для модераторов; роль проверяется по базе при каждом запросе
+function requireModerator(req, res, next) {
+    requireAuth(req, res, () => {
+        if (req.user.role !== "moderator") {
+            return res.status(403).json({ error: "Доступ только для модераторов" });
+        }
+
+        next();
+    });
+}
+
+module.exports = { requireModerator, hashToken, createSession, readToken, deleteSession, optionalAuth, requireAuth };
