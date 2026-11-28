@@ -9,12 +9,14 @@ const STATUS_LABELS = {
 const TABS = [
     { id: "favorites", label: "Избранное" },
     { id: "routes", label: "Мои маршруты" },
-    { id: "ratings", label: "Мои оценки" }
+    { id: "ratings", label: "Мои оценки" },
+    { id: "reviews", label: "Мои отзывы" }
 ];
 
 let profile = null;
 let activeTab = "favorites";
 let editOpen = false;
+let allInterests = [];
 
 function getDurationLabel(minutes) {
     if (minutes < 60) return `${minutes} мин`;
@@ -98,7 +100,7 @@ function createSummary() {
     );
 
     const stats = el("div", "profile-stats");
-    for (const [value, label] of [
+    for (const [value, label] of user.role === "moderator" ? [] : [
         [profile.favorites.length, "в избранном"],
         [profile.ratings.length, "оценок"],
         [profile.myRoutes.length, "своих маршрутов"]
@@ -151,6 +153,57 @@ function resizeToAvatar(file) {
 
         image.src = url;
     });
+}
+
+// Интересы нужны рекомендациям: по ним подбираются маршруты новым пользователям
+function createInterestsForm() {
+    const form = el("form", "edit-form");
+    form.append(el("h2", null, "Мои интересы"));
+    form.append(el("p", "form-hint", "Отметь, что тебе нравится — мы подберём подходящие маршруты."));
+
+    const list = el("div", "tag-list");
+    const selected = new Set(profile.interests || []);
+
+    for (const interest of allInterests) {
+        const chip = el("label", "tag-chip");
+        const input = el("input");
+        input.type = "checkbox";
+        input.value = interest;
+        input.checked = selected.has(interest);
+        chip.append(input, interest);
+        list.append(chip);
+    }
+
+    const save = el("button", "primary-button", "Сохранить интересы");
+    save.type = "submit";
+    const message = el("p", "form-message");
+    message.setAttribute("role", "status");
+
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        message.textContent = "Сохраняем...";
+        message.className = "form-message";
+
+        try {
+            const chosen = [...list.querySelectorAll("input:checked")].map((input) => input.value);
+            const result = await apiRequest("/profile/interests", { method: "PUT", body: { interests: chosen } });
+
+            if (!result.ok) throw new Error(result.data.error || "Не удалось сохранить интересы");
+
+            profile.interests = result.data.interests;
+            message.textContent = "Интересы сохранены.";
+            message.className = "form-message success";
+        } catch (error) {
+            message.textContent = networkErrorMessage(error);
+            message.className = "form-message error";
+        } finally {
+            save.disabled = false;
+        }
+    });
+
+    form.append(list, save, message);
+    return form;
 }
 
 function createEditSection() {
@@ -328,7 +381,9 @@ function createEditSection() {
         }
     });
 
-    section.append(form, passwordForm);
+    section.append(...(profile.user.role === "moderator"
+        ? [form, passwordForm]
+        : [form, createInterestsForm(), passwordForm]));
     return section;
 }
 
@@ -338,7 +393,8 @@ function createTabs() {
     const counts = {
         favorites: profile.favorites.length,
         routes: profile.myRoutes.length,
-        ratings: profile.ratings.length
+        ratings: profile.ratings.length,
+        reviews: (profile.reviews || []).length
     };
 
     const nav = el("div", "profile-tabs");
@@ -525,16 +581,52 @@ function createRatingsPanel() {
     return list;
 }
 
+const REVIEW_LABELS = { pending: "На модерации", approved: "Опубликован", rejected: "Отклонён" };
+
+function createReviewsPanel() {
+    const reviews = profile.reviews || [];
+
+    if (reviews.length === 0) {
+        return emptyState("Ты пока не писал отзывы. Оставить отзыв можно на странице любого маршрута.", "Выбрать маршрут →");
+    }
+
+    const list = el("ul", "item-list");
+
+    for (const review of reviews) {
+        const item = el("li", "profile-item");
+        const link = el("a", "item-main");
+        link.href = `route.html?id=${review.routeId}`;
+
+        const text = el("div", "item-text");
+        text.append(
+            el("strong", null, review.title),
+            el("span", "review-snippet", review.text.length > 160 ? `${review.text.slice(0, 160)}…` : review.text)
+        );
+
+        if (review.status === "rejected" && review.moderationComment) {
+            text.append(el("span", "moderation-comment", `Причина отказа: ${review.moderationComment}`));
+        }
+
+        link.append(text);
+        item.append(link, el("span", `status-chip status-${review.status}`, REVIEW_LABELS[review.status]));
+        list.append(item);
+    }
+
+    return list;
+}
+
 function render() {
     const panels = {
         favorites: createFavoritesPanel,
         routes: createRoutesPanel,
-        ratings: createRatingsPanel
+        ratings: createRatingsPanel,
+        reviews: createReviewsPanel
     };
 
     const blocks = [createSummary()];
     if (editOpen) blocks.push(createEditSection());
-    blocks.push(createTabs(), panels[activeTab]());
+    // У модератора нет избранного, оценок и своих маршрутов — только данные профиля
+    if (profile.user.role !== "moderator") blocks.push(createTabs(), panels[activeTab]());
 
     content.replaceChildren(...blocks);
 }
@@ -558,6 +650,12 @@ async function loadProfile() {
         }
 
         profile = result.data;
+
+        if (allInterests.length === 0) {
+            const list = await apiRequest("/routes/interests");
+            if (list.ok) allInterests = list.data.interests;
+        }
+
         render();
     } catch (error) {
         showMessage(networkErrorMessage(error));

@@ -361,6 +361,11 @@ async function init() {
         return;
     }
 
+    if (getUser().role === "moderator") {
+        showMessage("Модератор не предлагает маршруты: его задача — проверять маршруты пользователей.");
+        return;
+    }
+
     try {
         const list = await apiRequest("/routes/interests");
         if (!list.ok) throw new Error(list.data.error || "Не удалось загрузить список категорий");

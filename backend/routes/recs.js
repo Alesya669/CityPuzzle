@@ -82,6 +82,33 @@ router.get("/popular", optionalAuth, (req, res) => {
     }
 });
 
+// 6.3. Рекомендации, рассчитанные Python-моделью (backend/ml/recommender.py).
+// Возвращает null, если для пользователя ML-результата ещё нет (новый аккаунт или скрипт не запускали).
+function mlRecommendations(userId, interacted, byId) {
+    const all = db.prepare(`
+        SELECT route_id, rank, score, strategy, reason_route_id, reason_kind, created_at
+          FROM ml_recommendations WHERE user_id = ? ORDER BY rank
+    `).all(userId);
+
+    if (all.length === 0) return null;
+
+    // Если пользователь оценивал или сохранял маршруты уже после расчёта модели,
+    // результат устарел — используем актуальный запасной алгоритм (блок 6.2)
+    const lastAction = db.prepare(`
+        SELECT MAX(t) AS t FROM (
+            SELECT MAX(created_at) AS t FROM ratings WHERE user_id = ?
+            UNION ALL
+            SELECT MAX(created_at) AS t FROM favorites WHERE user_id = ?
+        )
+    `).get(userId, userId).t;
+
+    if (lastAction && lastAction > all[0].created_at) return null;
+
+    const rows = all.filter((row) => byId.has(row.route_id) && !interacted.has(row.route_id));
+
+    return rows.length > 0 ? rows : null;
+}
+
 // 6.2. GET /api/recommendations/for-you — рекомендации по схожим пользователям.
 // Если персональных рекомендаций не хватает, список добирается популярными.
 router.get("/for-you", requireAuth, (req, res) => {
@@ -100,12 +127,52 @@ router.get("/for-you", requireAuth, (req, res) => {
         const candidates = new Set(rows.map((row) => row.id).filter((id) => !interacted.has(id)));
         const likesByUser = loadLikes();
 
+        const result = [];
+        const picked = new Set();
+        const likedByUser = likesByUser.get(req.user.id) || new Set();
+
+        if (req.user.role === "moderator") {
+            return res.json({ routes: [], personalized: 0, hasLikes: false, engine: "none" });
+        }
+
+        // Сначала — результат ML-модели (если скрипт уже считал рекомендации)
+        const ml = mlRecommendations(req.user.id, interacted, byId);
+
+        if (ml) {
+            for (const item of ml) {
+                if (result.length >= limit) break;
+                picked.add(item.route_id);
+                const because = item.reason_route_id && byId.has(item.reason_route_id)
+                    ? [byId.get(item.reason_route_id).title] : [];
+
+                result.push(card(byId.get(item.route_id), {
+                    reason: item.reason_kind,
+                    score: item.score,
+                    because
+                }));
+            }
+
+            const personalizedMl = result.filter((r) => r.reason !== "popular").length;
+
+            for (const row of rows
+                .filter((r) => candidates.has(r.id) && !picked.has(r.id))
+                .sort((a, b) => scores.get(b.id) - scores.get(a.id) || a.id - b.id)) {
+                if (result.length >= limit) break;
+                result.push(card(row, { reason: "popular", score: null, because: [] }));
+            }
+
+            return res.json({
+                routes: result,
+                personalized: personalizedMl,
+                hasLikes: likedByUser.size > 0,
+                engine: "ml"
+            });
+        }
+
+        // Запасной вариант без Python: схожие пользователи (блок 6.2)
         const similar = collaborativeRecommendations({
             userId: req.user.id, likesByUser, interacted, candidates
         });
-
-        const picked = new Set();
-        const result = [];
 
         for (const item of similar.slice(0, limit)) {
             picked.add(item.routeId);
@@ -131,7 +198,8 @@ router.get("/for-you", requireAuth, (req, res) => {
         res.json({
             routes: result,
             personalized,
-            hasLikes: (likesByUser.get(req.user.id) || new Set()).size > 0
+            hasLikes: likedByUser.size > 0,
+            engine: "heuristic"
         });
     } catch (error) {
         console.error("Ошибка персональных рекомендаций:", error);

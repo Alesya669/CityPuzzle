@@ -1,6 +1,7 @@
 const express = require("express");
 const db = require("../database/db");
-const { optionalAuth, requireAuth } = require("../middleware/auth");
+const { schedule: scheduleMl } = require("../services/mlRunner");
+const { optionalAuth, requireAuth, forbidModerator } = require("../middleware/auth");
 const { ROUTE_SELECT, formatRoute, formatRoutes } = require("../services/routes");
 const { saveRouteImage, deleteRouteImage } = require("../services/uploads");
 const { INTERESTS } = require("../services/interests");
@@ -103,7 +104,7 @@ function writePointsAndTags(routeId, input) {
 }
 
 // POST /api/routes — предложить маршрут (уходит на модерацию)
-router.post("/", requireAuth, (req, res) => {
+router.post("/", requireAuth, forbidModerator, (req, res) => {
     const checked = validateRouteInput(req.body);
 
     if (checked.error) {
@@ -161,7 +162,7 @@ router.post("/", requireAuth, (req, res) => {
 });
 
 // PUT /api/routes/:id — изменить свой маршрут и отправить на проверку заново
-router.put("/:id", requireAuth, (req, res) => {
+router.put("/:id", requireAuth, forbidModerator, (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
 
@@ -274,6 +275,15 @@ router.get("/:id", optionalAuth, (req, res) => {
         let isFavorite = false;
 
         if (req.user) {
+            // История просмотров нужна ML-рекомендациям (модераторы и авторы не считаются)
+            if (req.user.role !== "moderator" && row.user_id !== req.user.id) {
+                db.prepare(`
+                    INSERT INTO route_views (user_id, route_id) VALUES (?, ?)
+                    ON CONFLICT (user_id, route_id)
+                    DO UPDATE SET views = views + 1, last_viewed_at = CURRENT_TIMESTAMP
+                `).run(req.user.id, id);
+            }
+
             const mine = db.prepare(
                 "SELECT rating FROM ratings WHERE user_id = ? AND route_id = ?"
             ).get(req.user.id, id);
@@ -299,7 +309,7 @@ router.get("/:id", optionalAuth, (req, res) => {
 });
 
 // POST /api/routes/:id/rating — поставить или изменить свою оценку (1–5)
-router.post("/:id/rating", requireAuth, (req, res) => {
+router.post("/:id/rating", requireAuth, forbidModerator, (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
 
@@ -328,6 +338,7 @@ router.post("/:id/rating", requireAuth, (req, res) => {
         `).run(req.user.id, id, rating);
 
         const favorites = favoriteIds(req.user);
+        scheduleMl();
 
         res.json({
             route: {
@@ -343,7 +354,7 @@ router.post("/:id/rating", requireAuth, (req, res) => {
 });
 
 // DELETE /api/routes/:id/rating — убрать свою оценку
-router.delete("/:id/rating", requireAuth, (req, res) => {
+router.delete("/:id/rating", requireAuth, forbidModerator, (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
 
@@ -357,6 +368,7 @@ router.delete("/:id/rating", requireAuth, (req, res) => {
         db.prepare("DELETE FROM ratings WHERE user_id = ? AND route_id = ?").run(req.user.id, id);
 
         const favorites = favoriteIds(req.user);
+        scheduleMl();
 
         res.json({
             route: {
@@ -372,7 +384,7 @@ router.delete("/:id/rating", requireAuth, (req, res) => {
 });
 
 // PUT /api/routes/:id/favorite — добавить в избранное
-router.put("/:id/favorite", requireAuth, (req, res) => {
+router.put("/:id/favorite", requireAuth, forbidModerator, (req, res) => {
     const id = parseId(req, res);
     if (id === null) return;
 
@@ -384,6 +396,7 @@ router.put("/:id/favorite", requireAuth, (req, res) => {
         db.prepare("INSERT OR IGNORE INTO favorites (user_id, route_id) VALUES (?, ?)")
             .run(req.user.id, id);
 
+        scheduleMl();
         res.json({ isFavorite: true });
     } catch (error) {
         console.error("Ошибка добавления в избранное:", error);
@@ -400,6 +413,7 @@ router.delete("/:id/favorite", requireAuth, (req, res) => {
         db.prepare("DELETE FROM favorites WHERE user_id = ? AND route_id = ?")
             .run(req.user.id, id);
 
+        scheduleMl();
         res.json({ isFavorite: false });
     } catch (error) {
         console.error("Ошибка удаления из избранного:", error);

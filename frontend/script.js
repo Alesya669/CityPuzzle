@@ -1,7 +1,6 @@
 
 // Маршруты загружаются с сервера (только одобренные модератором)
 let routes = [];
-let popularRoutes = [];
 let forYouRoutes = [];
 
 const routeGrid = document.getElementById("route-grid");
@@ -11,7 +10,6 @@ const sortSelect = document.getElementById("sort-select");
 const resultsMessage = document.getElementById("results-message");
 const favoritesFilter = document.getElementById("favorites-filter");
 const favoritesOnly = document.getElementById("favorites-only");
-const popularGrid = document.getElementById("popular-grid");
 const forYouSection = document.getElementById("for-you");
 const forYouGrid = document.getElementById("foryou-grid");
 const forYouNote = document.getElementById("for-you-note");
@@ -58,7 +56,7 @@ async function toggleFavorite(route, button) {
 
         if (result.ok) {
             // Один и тот же маршрут может быть в каталоге и в рекомендациях — обновляем везде
-            for (const list of [routes, popularRoutes, forYouRoutes]) {
+            for (const list of [routes, forYouRoutes]) {
                 for (const item of list) {
                     if (item.id === route.id) item.isFavorite = result.data.isFavorite;
                 }
@@ -164,7 +162,13 @@ function createRouteCard(route) {
 
     favoriteButton.addEventListener("click", () => toggleFavorite(route, favoriteButton));
 
-    article.append(link, favoriteButton);
+    // Модератор только просматривает маршруты: избранное ему недоступно
+    const viewer = getUser();
+    if (viewer && viewer.role === "moderator") {
+        article.append(link);
+    } else {
+        article.append(link, favoriteButton);
+    }
 
     return article;
 }
@@ -240,16 +244,20 @@ function renderBlock(grid, list) {
     grid.replaceChildren(...list.map(createRouteCard));
 }
 
+function reasonText(route) {
+    const because = (route.because || []).join(", ");
+
+    if (route.reason === "similar" && because) return `Потому что вам понравилось: ${because}`;
+    if (route.reason === "content" && because) return `Похоже на то, что вам нравится: ${because}`;
+    if (route.reason === "interest") return "Подходит под ваши интересы";
+    return "Популярно среди пользователей";
+}
+
 async function loadRecommendations() {
     try {
-        const popular = await apiRequest("/recommendations/popular?limit=3");
+        const viewer = getUser();
 
-        if (popular.ok) {
-            popularRoutes = popular.data.routes;
-            renderBlock(popularGrid, popularRoutes);
-        }
-
-        if (!getUser()) {
+        if (!viewer || viewer.role === "moderator") {
             forYouRoutes = [];
             forYouSection.hidden = true;
             return;
@@ -264,15 +272,15 @@ async function loadRecommendations() {
 
         forYouRoutes = personal.data.routes.map((route) => ({
             ...route,
-            reasonText: route.reason === "similar"
-                ? `Потому что вам понравилось: ${route.because.join(", ")}`
-                : "Популярно среди пользователей"
+            reasonText: reasonText(route)
         }));
 
         forYouNote.textContent = personal.data.personalized > 0
-            ? "Маршруты, которые нравятся людям со схожими интересами."
+            ? (personal.data.engine === "ml"
+                ? "Подборка рассчитана рекомендательной моделью по твоим оценкам, избранному, просмотрам и интересам."
+                : "Маршруты, которые нравятся людям со схожими интересами.")
             : personal.data.hasLikes
-                ? "Пока не нашлось людей со схожими вкусами — показываем популярное. Оценивай и сохраняй маршруты, и подборка станет точнее."
+                ? "Пока мало данных, чтобы подобрать маршруты под твои вкусы, — показываем популярное. Оценивай и сохраняй маршруты, и подборка станет точнее."
                 : "Оцени несколько маршрутов (4–5 ★) или добавь их в избранное — и мы подберём прогулки по твоим интересам. Пока — популярное.";
 
         forYouSection.hidden = forYouRoutes.length === 0;
@@ -400,11 +408,14 @@ function renderHeader() {
             links.push(moderation);
         }
 
-        const addRoute = document.createElement("a");
-        addRoute.className = "auth-button";
-        addRoute.href = "new-route.html";
-        addRoute.textContent = "Предложить маршрут";
-        links.push(addRoute);
+        // Модератор только просматривает и проверяет маршруты, свои он не предлагает
+        if (currentUser.role !== "moderator") {
+            const addRoute = document.createElement("a");
+            addRoute.className = "auth-button";
+            addRoute.href = "new-route.html";
+            addRoute.textContent = "Предложить маршрут";
+            links.push(addRoute);
+        }
 
         headerActions.append(greeting, ...links, logoutButton);
     } else {

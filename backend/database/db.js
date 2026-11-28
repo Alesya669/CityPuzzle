@@ -159,6 +159,74 @@ addColumnIfMissing("routes", "category", "TEXT");
 addColumnIfMissing("routes", "distance_km", "REAL");
 addColumnIfMissing("routes", "image_url", "TEXT");
 addColumnIfMissing("users", "avatar", "TEXT");
+addColumnIfMissing("users", "banned_at", "TEXT");
+addColumnIfMissing("users", "ban_reason", "TEXT");
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS user_ban_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    moderator_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('ban', 'unban')),
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (moderator_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- Текстовые отзывы: публикуются только после проверки модератором
+CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    route_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    moderation_comment TEXT,
+    moderator_id INTEGER,
+    moderated_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, route_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE CASCADE,
+    FOREIGN KEY (moderator_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- История просмотров: сколько раз пользователь открывал страницу маршрута
+CREATE TABLE IF NOT EXISTS route_views (
+    user_id INTEGER NOT NULL,
+    route_id INTEGER NOT NULL,
+    views INTEGER NOT NULL DEFAULT 1,
+    last_viewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, route_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE CASCADE
+);
+
+-- Интересы, которые пользователь выбрал в профиле (для холодного старта ML)
+CREATE TABLE IF NOT EXISTS user_interests (
+    user_id INTEGER NOT NULL,
+    interest TEXT NOT NULL,
+    PRIMARY KEY (user_id, interest),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- Результат работы ML-скрипта (backend/ml/recommender.py); backend только читает
+CREATE TABLE IF NOT EXISTS ml_recommendations (
+    user_id INTEGER NOT NULL,
+    route_id INTEGER NOT NULL,
+    rank INTEGER NOT NULL,
+    score REAL NOT NULL,
+    strategy TEXT NOT NULL,
+    reason_route_id INTEGER,
+    reason_kind TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, route_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE CASCADE
+);
+`);
 
 console.log("База CityRoutes готова.");
 

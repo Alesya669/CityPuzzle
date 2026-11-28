@@ -124,9 +124,13 @@ function renderPageHeader() {
             nodes.push(moderation);
         }
 
-        const add = el("a", "auth-button", "Предложить маршрут");
-        add.href = "new-route.html";
-        nodes.push(add, logout);
+        if (user.role !== "moderator") {
+            const add = el("a", "auth-button", "Предложить маршрут");
+            add.href = "new-route.html";
+            nodes.push(add);
+        }
+
+        nodes.push(logout);
     } else {
         const here = location.pathname.split("/").pop() + location.search;
         const login = el("a", "auth-button", "Войти");

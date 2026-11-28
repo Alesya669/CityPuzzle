@@ -81,7 +81,7 @@ router.post("/login", async (req, res) => {
 
     try {
         const user = db.prepare(`
-            SELECT id, username, email, password_hash, role
+            SELECT id, username, email, password_hash, role, banned_at, ban_reason
             FROM users
             WHERE email = ?
         `).get(email.trim().toLowerCase());
@@ -100,6 +100,13 @@ router.post("/login", async (req, res) => {
         if (!passwordMatches) {
             return res.status(401).json({
                 error: "Неверная почта или пароль"
+            });
+        }
+
+        if (user.banned_at) {
+            return res.status(403).json({
+                error: "Аккаунт заблокирован модератором." +
+                    (user.ban_reason ? ` Причина: ${user.ban_reason}` : "")
             });
         }
 

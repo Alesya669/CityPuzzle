@@ -105,6 +105,11 @@ function createActions(route, ratingBadge, breakdownBox) {
         return box;
     }
 
+    if (getUser().role === "moderator") {
+        box.append(el("p", "actions-note", "Ты модератор: маршруты можно просматривать, но не оценивать и не сохранять в избранное."));
+        return box;
+    }
+
     // --- оценка ---
     const rateBox = el("div", "rate-box");
     rateBox.append(el("span", "rate-label", "Твоя оценка:"));
@@ -218,6 +223,152 @@ function createActions(route, ratingBadge, breakdownBox) {
     return box;
 }
 
+function reviewDate(value) {
+    const date = new Date(`${value.replace(" ", "T")}Z`);
+    return Number.isNaN(date.getTime())
+        ? ""
+        : date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+}
+
+const REVIEW_STATUS = {
+    pending: "Отзыв на проверке у модератора — он появится на странице после одобрения.",
+    approved: "Твой отзыв опубликован.",
+    rejected: "Отзыв отклонён модератором."
+};
+
+function createReviewCard(review) {
+    const card = el("article", "review-card");
+    const head = el("div", "review-head");
+    head.append(
+        el("div", "avatar avatar-initial review-avatar", review.author.trim().charAt(0).toUpperCase()),
+        el("strong", null, review.author)
+    );
+
+    if (review.rating) {
+        head.append(el("span", "item-stars", "★".repeat(review.rating) + "☆".repeat(5 - review.rating)));
+    }
+
+    head.append(el("span", "review-date", reviewDate(review.createdAt)));
+    card.append(head, el("p", "review-text", review.text));
+    return card;
+}
+
+// Блок отзывов: список опубликованных и форма (для обычного пользователя)
+function createReviewsSection(routeId) {
+    const section = el("section", "reviews-section");
+    section.append(el("h2", "points-title", "Отзывы"));
+    const body = el("div", "reviews-body", "Загружаем отзывы...");
+    section.append(body);
+
+    async function load() {
+        try {
+            const result = await apiRequest(`/reviews/route/${routeId}`);
+            if (!result.ok) throw new Error(result.data.error || "Не удалось загрузить отзывы");
+            paint(result.data);
+        } catch (error) {
+            body.replaceChildren(el("p", "actions-note", networkErrorMessage(error)));
+        }
+    }
+
+    function paint(data) {
+        const nodes = [];
+        const user = getUser();
+
+        if (!user) {
+            const note = el("p", "actions-note", "Хочешь оставить отзыв? ");
+            const link = el("a", null, "Войди в аккаунт");
+            link.href = `index.html?auth=login&next=${encodeURIComponent(`route.html?id=${routeId}`)}`;
+            note.append(link, ".");
+            nodes.push(note);
+        } else if (data.canReview) {
+            nodes.push(createReviewForm(data));
+        }
+
+        nodes.push(data.reviews.length === 0
+            ? el("p", "actions-note", "Пока нет опубликованных отзывов.")
+            : el("div", "review-list"));
+
+        body.replaceChildren(...nodes);
+        const list = body.querySelector(".review-list");
+        if (list) list.append(...data.reviews.map(createReviewCard));
+    }
+
+    function createReviewForm(data) {
+        const mine = data.mine;
+        const form = el("form", "review-form");
+        form.append(el("label", null, mine ? "Твой отзыв" : "Оставить отзыв"));
+
+        const text = el("textarea");
+        text.rows = 4;
+        text.maxLength = data.limits.max;
+        text.value = mine ? mine.text : "";
+        text.placeholder = `Расскажи, как прошла прогулка (от ${data.limits.min} символов)`;
+        form.querySelector("label").htmlFor = "review-text";
+        text.id = "review-text";
+
+        const counter = el("span", "review-counter");
+        const updateCounter = () => { counter.textContent = `${text.value.length} / ${data.limits.max}`; };
+        text.addEventListener("input", updateCounter);
+        updateCounter();
+
+        const message = el("p", "form-message");
+        message.setAttribute("role", "status");
+
+        if (mine) {
+            message.textContent = REVIEW_STATUS[mine.status];
+            message.className = `form-message review-status-${mine.status}`;
+            if (mine.status === "rejected" && mine.moderationComment) {
+                message.textContent += ` Причина: ${mine.moderationComment}`;
+            }
+        }
+
+        const send = el("button", "primary-button", mine ? "Сохранить и отправить на проверку" : "Отправить на проверку");
+        send.type = "submit";
+
+        const buttons = el("div", "decision-buttons");
+        buttons.append(send);
+
+        if (mine) {
+            const remove = el("button", "danger-button", "Удалить отзыв");
+            remove.type = "button";
+            remove.addEventListener("click", async () => {
+                remove.disabled = true;
+                await apiRequest(`/reviews/route/${routeId}`, { method: "DELETE" });
+                load();
+            });
+            buttons.append(remove);
+        }
+
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            send.disabled = true;
+            message.textContent = "Отправляем...";
+            message.className = "form-message";
+
+            try {
+                const result = await apiRequest(`/reviews/route/${routeId}`, {
+                    method: "POST",
+                    body: { text: text.value }
+                });
+
+                if (!result.ok) throw new Error(result.data.error || "Не удалось отправить отзыв");
+
+                load();
+            } catch (error) {
+                message.textContent = networkErrorMessage(error);
+                message.className = "form-message error";
+                send.disabled = false;
+            }
+        });
+
+        form.append(text, counter, buttons, message);
+        return form;
+    }
+
+    load();
+    return section;
+}
+
 function renderRoute(route) {
     document.title = `${route.title} — CityPuzzle`;
 
@@ -249,7 +400,8 @@ function renderRoute(route) {
         createActions(route, ratingBadge, breakdownBox),
         breakdownBox,
         el("h2", "points-title", "Точки маршрута"),
-        list
+        list,
+        createReviewsSection(route.id)
     ];
 
     if (route.image) {

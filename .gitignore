@@ -1,29 +1,11 @@
-### IntelliJ IDEA ###
-out/
-!**/src/main/**/out/
-!**/src/test/**/out/
-
-### Eclipse ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-bin/
-!**/src/main/**/bin/
-!**/src/test/**/bin/
-
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
-
-### VS Code ###
+node_modules/
+.venv/
+__pycache__/
+.idea/
 .vscode/
-
-### Mac OS ###
-.DS_Store
+*.log
+# база данных и загруженные пользователями файлы создаются при запуске
+backend/database/*.sqlite
+backend/database/*.sqlite-*
+backend/uploads/
+backend/ml/metrics.json

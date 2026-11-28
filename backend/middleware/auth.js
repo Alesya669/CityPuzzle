@@ -37,6 +37,7 @@ function findUser(req) {
           FROM sessions s
           JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > datetime('now')
+           AND u.banned_at IS NULL
     `).get(hashToken(token)) || null;
 }
 
@@ -72,4 +73,15 @@ function requireModerator(req, res, next) {
     });
 }
 
-module.exports = { requireModerator, hashToken, createSession, readToken, deleteSession, optionalAuth, requireAuth };
+// Модератор только просматривает маршруты: оценки и избранное ему недоступны
+function forbidModerator(req, res, next) {
+    if (req.user && req.user.role === "moderator") {
+        return res.status(403).json({
+            error: "Модератор может только просматривать и проверять маршруты: оценки, избранное и свои маршруты ему недоступны"
+        });
+    }
+
+    next();
+}
+
+module.exports = { forbidModerator, requireModerator, hashToken, createSession, readToken, deleteSession, optionalAuth, requireAuth };

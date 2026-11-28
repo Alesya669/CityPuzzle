@@ -3,6 +3,8 @@ const bcrypt = require("bcryptjs");
 const db = require("../database/db");
 const { requireAuth, readToken, hashToken } = require("../middleware/auth");
 const { ROUTE_SELECT, formatRoute } = require("../services/routes");
+const { INTERESTS } = require("../services/interests");
+const { schedule: scheduleMl } = require("../services/mlRunner");
 
 const router = express.Router();
 
@@ -58,10 +60,50 @@ router.get("/", requireAuth, (req, res) => {
              ORDER BY r.id DESC
         `).all(userId);
 
-        res.json({ user: publicUser(user), favorites, ratings, myRoutes });
+        const reviews = db.prepare(`
+            SELECT v.id, v.text, v.status, v.moderation_comment AS moderationComment,
+                   v.created_at AS createdAt, r.id AS routeId, r.title
+              FROM reviews v JOIN routes r ON r.id = v.route_id
+             WHERE v.user_id = ?
+             ORDER BY v.updated_at DESC, v.id DESC
+        `).all(userId);
+
+        const interests = db.prepare("SELECT interest FROM user_interests WHERE user_id = ? ORDER BY interest")
+            .all(userId).map((row) => row.interest);
+
+        res.json({ user: publicUser(user), favorites, ratings, myRoutes, interests, reviews });
     } catch (error) {
         console.error("Ошибка загрузки профиля:", error);
         res.status(500).json({ error: "Не удалось загрузить профиль" });
+    }
+});
+
+// PUT /api/profile/interests { interests: [...] } — выбранные интересы (для холодного старта ML)
+router.put("/interests", requireAuth, (req, res) => {
+    const list = req.body && req.body.interests;
+
+    if (
+        !Array.isArray(list) ||
+        list.length > INTERESTS.length ||
+        !list.every((item) => typeof item === "string" && INTERESTS.includes(item))
+    ) {
+        return res.status(400).json({ error: "Выбери интересы из списка" });
+    }
+
+    try {
+        const unique = [...new Set(list)];
+
+        db.transaction(() => {
+            db.prepare("DELETE FROM user_interests WHERE user_id = ?").run(req.user.id);
+            const insert = db.prepare("INSERT INTO user_interests (user_id, interest) VALUES (?, ?)");
+            for (const interest of unique) insert.run(req.user.id, interest);
+        })();
+
+        scheduleMl();
+        res.json({ interests: unique.sort() });
+    } catch (error) {
+        console.error("Ошибка сохранения интересов:", error);
+        res.status(500).json({ error: "Не удалось сохранить интересы" });
     }
 });
 

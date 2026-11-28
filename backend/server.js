@@ -27,6 +27,10 @@ const recommendationRoutes = require("./routes/recs");
 app.use("/api/recommendations", recommendationRoutes);
 console.log("Маршруты рекомендаций подключены");
 
+const reviewRoutes = require("./routes/reviews");
+app.use("/api/reviews", reviewRoutes);
+console.log("Маршруты отзывов подключены");
+
 const moderationRoutes = require("./routes/moderation");
 app.use("/api/moderation", moderationRoutes);
 console.log("Маршруты модерации подключены");
@@ -51,4 +55,5 @@ app.use(express.static(path.join(__dirname, "..", "frontend")));
 
 app.listen(PORT, () => {
     console.log(`CityPuzzle backend: http://localhost:${PORT}`);
+    require("./services/mlRunner").start();
 });
